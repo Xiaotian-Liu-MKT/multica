@@ -41,7 +41,7 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 
-	codexArgs := append([]string{"app-server", "--listen", "stdio://"}, filterCustomArgs(opts.CustomArgs, codexBlockedArgs, b.cfg.Logger)...)
+	codexArgs := buildCodexArgs(opts, b.cfg.Logger)
 	cmd := exec.CommandContext(runCtx, execPath, codexArgs...)
 	b.cfg.Logger.Debug("agent command", "exec", execPath, "args", codexArgs)
 	if opts.Cwd != "" {
@@ -59,7 +59,8 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 		cancel()
 		return nil, fmt.Errorf("codex stdin pipe: %w", err)
 	}
-	cmd.Stderr = newLogWriter(b.cfg.Logger, "[codex:stderr] ")
+	stderrWriter := newLogWriter(b.cfg.Logger, "[codex:stderr] ")
+	cmd.Stderr = stderrWriter
 
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -220,6 +221,11 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 		outputMu.Lock()
 		finalOutput := output.String()
 		outputMu.Unlock()
+		stderrTail := stderrWriter.Tail()
+
+		if finalStatus == "completed" && strings.TrimSpace(finalOutput) == "" && finalError == "" {
+			finalError = inferCodexEmptyOutputError(stderrTail)
+		}
 
 		// Build usage map from accumulated codex usage.
 		// First check JSON-RPC notifications (often empty for Codex).
@@ -258,6 +264,19 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	}()
 
 	return &Session{Messages: msgCh, Result: resCh}, nil
+}
+
+func buildCodexArgs(opts ExecOptions, logger *slog.Logger) []string {
+	// Multica uses Codex as a task runner, not an interactive plugin host.
+	// Disable plugins by default, while still allowing safe custom_args that do
+	// not override daemon-managed transport flags.
+	args := []string{
+		"app-server",
+		"--disable", "plugins",
+		"--listen", "stdio://",
+	}
+	args = append(args, filterCustomArgs(opts.CustomArgs, codexBlockedArgs, logger)...)
+	return args
 }
 
 // startOrResumeThread picks between Codex's thread/resume and thread/start
@@ -312,17 +331,53 @@ func (c *codexClient) startOrResumeThread(ctx context.Context, opts ExecOptions,
 	return threadID, false, nil
 }
 
+func inferCodexEmptyOutputError(stderrTail string) string {
+	stderrTail = strings.TrimSpace(stderrTail)
+	if stderrTail == "" {
+		return ""
+	}
+
+	if strings.Contains(stderrTail, "responses_websocket") &&
+		strings.Contains(stderrTail, "500 Internal Server Error") &&
+		strings.Contains(stderrTail, "wss://api.openai.com/v1/responses") {
+		return "codex upstream connection failed: OpenAI responses websocket returned 500 Internal Server Error"
+	}
+
+	if strings.Contains(stderrTail, "falling back to HTTP") &&
+		strings.Contains(stderrTail, "stream disconnected") {
+		return "codex upstream connection failed after websocket fallback; no final output was produced"
+	}
+
+	lastLine := lastMeaningfulLine(stderrTail)
+	if lastLine == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("codex produced no final output; recent stderr: %s", lastLine)
+}
+
+func lastMeaningfulLine(stderrTail string) string {
+	for i := len(strings.Split(stderrTail, "\n")) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(strings.Split(stderrTail, "\n")[i])
+		if line == "" {
+			continue
+		}
+		return line
+	}
+	return ""
+}
+
 // ── codexClient: JSON-RPC 2.0 transport ──
 
 type codexClient struct {
-	cfg       Config
-	stdin     interface{ Write([]byte) (int, error) }
-	mu        sync.Mutex
-	nextID    int
-	pending   map[int]*pendingRPC
-	threadID  string
-	turnID    string
-	onMessage func(Message)
+	cfg        Config
+	stdin      interface{ Write([]byte) (int, error) }
+	mu         sync.Mutex
+	nextID     int
+	pending    map[int]*pendingRPC
+	threadID   string
+	turnID     string
+	onMessage  func(Message)
 	onTurnDone func(aborted bool)
 
 	notificationProtocol string // "unknown", "legacy", "raw"
