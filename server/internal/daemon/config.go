@@ -15,13 +15,16 @@ const (
 	DefaultPollInterval          = 3 * time.Second
 	DefaultHeartbeatInterval     = 15 * time.Second
 	DefaultAgentTimeout          = 2 * time.Hour
+	DefaultCodexRetryAttempts    = 2
+	DefaultCodexRetryBackoff     = 5 * time.Second
+	DefaultCodexRetryJitter      = 1500 * time.Millisecond
 	DefaultRuntimeName           = "Local Agent"
 	DefaultConfigReloadInterval  = 5 * time.Second
 	DefaultWorkspaceSyncInterval = 30 * time.Second
 	DefaultHealthPort            = 19514
 	DefaultMaxConcurrentTasks    = 20
 	DefaultGCInterval            = 1 * time.Hour
-	DefaultGCTTL                 = 5 * 24 * time.Hour // 5 days
+	DefaultGCTTL                 = 5 * 24 * time.Hour  // 5 days
 	DefaultGCOrphanTTL           = 30 * 24 * time.Hour // 30 days
 )
 
@@ -43,6 +46,9 @@ type Config struct {
 	GCInterval         time.Duration         // how often the GC loop runs (default: 1h)
 	GCTTL              time.Duration         // clean dirs whose issue is done/canceled and updated_at < now()-TTL (default: 5d)
 	GCOrphanTTL        time.Duration         // clean orphan dirs (no meta or unknown issue) older than this (default: 30d)
+	CodexRetryAttempts int
+	CodexRetryBackoff  time.Duration
+	CodexRetryJitter   time.Duration
 	PollInterval       time.Duration
 	HeartbeatInterval  time.Duration
 	AgentTimeout       time.Duration
@@ -56,6 +62,9 @@ type Overrides struct {
 	PollInterval       time.Duration
 	HeartbeatInterval  time.Duration
 	AgentTimeout       time.Duration
+	CodexRetryAttempts int
+	CodexRetryBackoff  time.Duration
+	CodexRetryJitter   time.Duration
 	MaxConcurrentTasks int
 	DaemonID           string
 	DeviceName         string
@@ -156,6 +165,30 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		agentTimeout = overrides.AgentTimeout
 	}
 
+	codexRetryAttempts, err := intFromEnv("MULTICA_CODEX_RETRY_ATTEMPTS", DefaultCodexRetryAttempts)
+	if err != nil {
+		return Config{}, err
+	}
+	if overrides.CodexRetryAttempts > 0 {
+		codexRetryAttempts = overrides.CodexRetryAttempts
+	}
+
+	codexRetryBackoff, err := durationFromEnv("MULTICA_CODEX_RETRY_BACKOFF", DefaultCodexRetryBackoff)
+	if err != nil {
+		return Config{}, err
+	}
+	if overrides.CodexRetryBackoff > 0 {
+		codexRetryBackoff = overrides.CodexRetryBackoff
+	}
+
+	codexRetryJitter, err := durationFromEnv("MULTICA_CODEX_RETRY_JITTER", DefaultCodexRetryJitter)
+	if err != nil {
+		return Config{}, err
+	}
+	if overrides.CodexRetryJitter > 0 {
+		codexRetryJitter = overrides.CodexRetryJitter
+	}
+
 	maxConcurrentTasks, err := intFromEnv("MULTICA_DAEMON_MAX_CONCURRENT_TASKS", DefaultMaxConcurrentTasks)
 	if err != nil {
 		return Config{}, err
@@ -250,6 +283,9 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		GCOrphanTTL:        gcOrphanTTL,
 		HealthPort:         healthPort,
 		MaxConcurrentTasks: maxConcurrentTasks,
+		CodexRetryAttempts: codexRetryAttempts,
+		CodexRetryBackoff:  codexRetryBackoff,
+		CodexRetryJitter:   codexRetryJitter,
 		PollInterval:       pollInterval,
 		HeartbeatInterval:  heartbeatInterval,
 		AgentTimeout:       agentTimeout,

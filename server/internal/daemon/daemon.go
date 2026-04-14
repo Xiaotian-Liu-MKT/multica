@@ -833,8 +833,6 @@ func (d *Daemon) handleTask(ctx context.Context, task Task) {
 		return
 	}
 
-	_ = d.client.ReportProgress(ctx, task.ID, fmt.Sprintf("Launching %s", provider), 1, 2)
-
 	// Create a cancellable context so we can interrupt the running agent
 	// when the server-side task status changes to 'cancelled'.
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -860,7 +858,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task) {
 		}
 	}()
 
-	result, err := d.runTask(runCtx, task, provider, taskLog)
+	result, err := d.runTaskWithRetry(runCtx, task, provider, taskLog)
 
 	// Check if we were cancelled by the polling goroutine.
 	select {
@@ -1096,7 +1094,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, taskLo
 	switch result.Status {
 	case "completed":
 		if result.Output == "" {
-			return TaskResult{}, fmt.Errorf("%s returned empty output", provider)
+			return TaskResult{}, emptyOutputError(provider, result.Error)
 		}
 		return TaskResult{
 			Status:    "completed",
@@ -1115,6 +1113,49 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, taskLo
 		}
 		return TaskResult{Status: "blocked", Comment: errMsg, EnvRoot: env.RootDir, Usage: usageEntries}, nil
 	}
+}
+
+func (d *Daemon) runTaskWithRetry(ctx context.Context, task Task, provider string, taskLog *slog.Logger) (TaskResult, error) {
+	maxAttempts := 1
+	if provider == "codex" {
+		maxAttempts += d.cfg.CodexRetryAttempts
+	}
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		summary := fmt.Sprintf("Launching %s", provider)
+		if attempt > 1 {
+			summary = fmt.Sprintf("Retrying %s after transient upstream failure (%d/%d)", provider, attempt, maxAttempts)
+		}
+		_ = d.client.ReportProgress(ctx, task.ID, summary, 1, 2)
+
+		result, err := d.runTask(ctx, task, provider, taskLog)
+		if !shouldRetryCodexTask(provider, err, attempt, maxAttempts) {
+			return result, err
+		}
+
+		delay := codexRetryDelay(d.cfg.CodexRetryBackoff, d.cfg.CodexRetryJitter, attempt)
+		taskLog.Warn("transient codex upstream failure; retrying",
+			"attempt", attempt+1,
+			"max_attempts", maxAttempts,
+			"backoff", delay,
+			"jitter_cap", d.cfg.CodexRetryJitter,
+			"error", err,
+		)
+		if delay > 0 {
+			if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
+				return TaskResult{}, sleepErr
+			}
+		}
+	}
+
+	return TaskResult{}, fmt.Errorf("unreachable retry state for provider %q", provider)
+}
+
+func emptyOutputError(provider, agentError string) error {
+	if strings.TrimSpace(agentError) != "" {
+		return fmt.Errorf("%s", agentError)
+	}
+	return fmt.Errorf("%s returned empty output", provider)
 }
 
 // executeAndDrain runs a backend, drains its message stream (forwarding to the
