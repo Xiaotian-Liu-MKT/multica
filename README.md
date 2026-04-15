@@ -98,6 +98,7 @@ multica setup           # Configure, authenticate, and start the daemon
 ```
 
 The daemon runs in the background and auto-detects agent CLIs (`claude`, `codex`, `openclaw`, `opencode`, `hermes`, `gemini`, `pi`, `cursor-agent`) on your PATH.
+If you keep reusable skills in a local directory such as `D:\xiaotian-skills`, see [Skills Auto-Sync](docs/skills-auto-sync.md) for automatic workspace skill syncing, status fields, force-sync commands, and V1 limits.
 
 ### 2. Verify your runtime
 

@@ -88,17 +88,18 @@ func autoWatchWorkspaces(cmd *cobra.Command) error {
 	}
 
 	profile := resolveProfile(cmd)
-	cfg, err := cli.LoadCLIConfigForProfile(profile)
-	if err != nil {
-		return err
-	}
-
-	// Set default workspace if not set.
-	if cfg.WorkspaceID == "" {
-		cfg.WorkspaceID = workspaces[0].ID
-	}
-
-	if err := cli.SaveCLIConfigForProfile(cfg, profile); err != nil {
+	var added int
+	if err := cli.UpdateCLIConfigForProfile(profile, func(cfg *cli.CLIConfig) error {
+		for _, ws := range workspaces {
+			if cfg.AddWatchedWorkspace(ws.ID, ws.Name) {
+				added++
+			}
+		}
+		if cfg.WorkspaceID == "" {
+			cfg.WorkspaceID = workspaces[0].ID
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 
