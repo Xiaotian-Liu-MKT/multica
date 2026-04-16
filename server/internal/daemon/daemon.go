@@ -28,7 +28,7 @@ var ErrRepoNotConfigured = errors.New("repo is not configured for this workspace
 type workspaceState struct {
 	workspaceID     string
 	runtimeIDs      []string
-	reposVersion    string             // stored for future use: skip refresh when version unchanged
+	reposVersion    string // stored for future use: skip refresh when version unchanged
 	allowedRepoURLs map[string]struct{}
 	lastRepoSyncErr string
 	repoRefreshMu   sync.Mutex
@@ -1407,7 +1407,8 @@ func (d *Daemon) runTaskWithRetry(ctx context.Context, task Task, provider strin
 		_ = d.client.ReportProgress(ctx, task.ID, summary, 1, 2)
 
 		result, err := d.runTask(ctx, task, provider, taskLog)
-		if !shouldRetryCodexTask(provider, err, attempt, maxAttempts) {
+		retryErr := retryableCodexTaskError(result, err)
+		if !shouldRetryCodexTask(provider, result, err, attempt, maxAttempts) {
 			return result, err
 		}
 
@@ -1417,7 +1418,7 @@ func (d *Daemon) runTaskWithRetry(ctx context.Context, task Task, provider strin
 			"max_attempts", maxAttempts,
 			"backoff", delay,
 			"jitter_cap", d.cfg.CodexRetryJitter,
-			"error", err,
+			"error", retryErr,
 		)
 		if delay > 0 {
 			if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {

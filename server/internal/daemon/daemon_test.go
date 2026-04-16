@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/pkg/agent"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"github.com/multica-ai/multica/server/internal/daemon/repocache"
-	"github.com/multica-ai/multica/server/pkg/agent"
 	"time"
 )
 
@@ -510,17 +510,28 @@ func TestShouldRetryCodexTask(t *testing.T) {
 	t.Parallel()
 
 	err := emptyOutputError("codex", "codex upstream connection failed: OpenAI responses websocket returned 500 Internal Server Error")
-	if !shouldRetryCodexTask("codex", err, 1, 3) {
+	blockedResult := TaskResult{
+		Status:  "blocked",
+		Comment: "codex upstream connection failed: OpenAI responses websocket returned 500 Internal Server Error",
+	}
+
+	if !shouldRetryCodexTask("codex", TaskResult{}, err, 1, 3) {
 		t.Fatal("expected first codex attempt to be retryable")
 	}
-	if !shouldRetryCodexTask("codex", err, 2, 3) {
+	if !shouldRetryCodexTask("codex", TaskResult{}, err, 2, 3) {
 		t.Fatal("expected second codex attempt to be retryable")
 	}
-	if shouldRetryCodexTask("codex", err, 3, 3) {
+	if shouldRetryCodexTask("codex", TaskResult{}, err, 3, 3) {
 		t.Fatal("did not expect retry once max attempts are exhausted")
 	}
-	if shouldRetryCodexTask("claude", err, 1, 3) {
+	if !shouldRetryCodexTask("codex", blockedResult, nil, 1, 3) {
+		t.Fatal("expected blocked codex transient failure to be retryable")
+	}
+	if shouldRetryCodexTask("claude", TaskResult{}, err, 1, 3) {
 		t.Fatal("did not expect non-codex provider to retry on codex-specific upstream error")
+	}
+	if shouldRetryCodexTask("codex", TaskResult{Status: "blocked", Comment: "validation error"}, nil, 1, 3) {
+		t.Fatal("did not expect non-transient blocked result to be retryable")
 	}
 }
 

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"math/rand"
 	"strings"
 	"time"
@@ -13,18 +14,35 @@ func isCodexTransientUpstreamError(err error) bool {
 		return false
 	}
 
-	msg := strings.ToLower(err.Error())
+	return isCodexTransientUpstreamMessage(err.Error())
+}
+
+func isCodexTransientUpstreamMessage(message string) bool {
+	msg := strings.ToLower(strings.TrimSpace(message))
+	if msg == "" {
+		return false
+	}
+
 	return strings.Contains(msg, "responses websocket returned 500 internal server error") ||
 		(strings.Contains(msg, "responses_websocket") &&
 			strings.Contains(msg, "500 internal server error") &&
 			strings.Contains(msg, "wss://api.openai.com/v1/responses"))
 }
 
-func shouldRetryCodexTask(provider string, err error, attempt, maxAttempts int) bool {
+func retryableCodexTaskError(result TaskResult, err error) error {
+	if isCodexTransientUpstreamError(err) {
+		return err
+	}
+	if result.Status == "blocked" && isCodexTransientUpstreamMessage(result.Comment) {
+		return errors.New(result.Comment)
+	}
+	return nil
+}
+
+func shouldRetryCodexTask(provider string, result TaskResult, err error, attempt, maxAttempts int) bool {
 	return provider == "codex" &&
-		err != nil &&
 		attempt < maxAttempts &&
-		isCodexTransientUpstreamError(err)
+		retryableCodexTaskError(result, err) != nil
 }
 
 func codexRetryDelay(base, jitter time.Duration, retryNumber int) time.Duration {
