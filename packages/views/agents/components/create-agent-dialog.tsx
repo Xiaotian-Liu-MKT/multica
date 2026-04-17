@@ -9,6 +9,7 @@ import type {
   RuntimeDevice,
   MemberWithUser,
   CreateAgentRequest,
+  Skill,
 } from "@multica/core/types";
 import {
   Dialog,
@@ -26,25 +27,46 @@ import {
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@multica/ui/components/ui/select";
 import { toast } from "sonner";
+import {
+  AGENT_TEMPLATES,
+  findAgentTemplate,
+  resolveTemplateSkillMatches,
+  resolveTemplateSkillIds,
+} from "../templates";
 
 type RuntimeFilter = "mine" | "all";
 
 export function CreateAgentDialog({
   runtimes,
   runtimesLoading,
+  workspaceSkillsLoading,
   members,
+  workspaceSkills,
   currentUserId,
   onClose,
   onCreate,
 }: {
   runtimes: RuntimeDevice[];
   runtimesLoading?: boolean;
+  workspaceSkillsLoading?: boolean;
   members: MemberWithUser[];
+  workspaceSkills: Skill[];
   currentUserId: string | null;
   onClose: () => void;
-  onCreate: (data: CreateAgentRequest) => Promise<void>;
+  onCreate: (payload: {
+    request: CreateAgentRequest;
+    skillIds: string[];
+  }) => Promise<void>;
 }) {
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("custom");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<AgentVisibility>("private");
@@ -72,23 +94,56 @@ export function CreateAgentDialog({
 
   const [selectedRuntimeId, setSelectedRuntimeId] = useState(filteredRuntimes[0]?.id ?? "");
 
+  const selectedTemplate = selectedTemplateId === "custom"
+    ? null
+    : (findAgentTemplate(selectedTemplateId) ?? null);
+  const matchedSkillIds = selectedTemplate
+    ? resolveTemplateSkillIds(selectedTemplate, workspaceSkills)
+    : [];
+  const matchedSkillNames = selectedTemplate
+    ? resolveTemplateSkillMatches(selectedTemplate, workspaceSkills).map(
+      ({ skill }) => skill.name,
+    )
+    : [];
+  const requiresWorkspaceSkillResolution = Boolean(
+    selectedTemplate && selectedTemplate.suggestedSkills.length > 0,
+  );
+
   useEffect(() => {
     if (!selectedRuntimeId && filteredRuntimes[0]) {
       setSelectedRuntimeId(filteredRuntimes[0].id);
     }
   }, [filteredRuntimes, selectedRuntimeId]);
 
+  useEffect(() => {
+    if (!selectedTemplate) {
+      setName("");
+      setDescription("");
+      setVisibility("private");
+      return;
+    }
+    setName(selectedTemplate.name);
+    setDescription(selectedTemplate.description);
+    setVisibility(selectedTemplate.defaultVisibility);
+  }, [selectedTemplate]);
+
   const selectedRuntime = runtimes.find((d) => d.id === selectedRuntimeId) ?? null;
+  const createBlockedBySkillsLoading =
+    Boolean(workspaceSkillsLoading) && requiresWorkspaceSkillResolution;
 
   const handleSubmit = async () => {
-    if (!name.trim() || !selectedRuntime) return;
+    if (!name.trim() || !selectedRuntime || createBlockedBySkillsLoading) return;
     setCreating(true);
     try {
       await onCreate({
-        name: name.trim(),
-        description: description.trim(),
-        runtime_id: selectedRuntime.id,
-        visibility,
+        request: {
+          name: name.trim(),
+          description: description.trim(),
+          instructions: selectedTemplate?.instructions,
+          runtime_id: selectedRuntime.id,
+          visibility,
+        },
+        skillIds: matchedSkillIds,
       });
       onClose();
     } catch (err) {
@@ -103,11 +158,58 @@ export function CreateAgentDialog({
         <DialogHeader>
           <DialogTitle>Create Agent</DialogTitle>
           <DialogDescription>
-            Create a new AI agent for your workspace.
+            Create a new AI agent for your workspace. Start from scratch or use a specialist template.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 min-w-0">
+          <div>
+            <Label className="text-xs text-muted-foreground">Template</Label>
+            <Select
+              value={selectedTemplateId}
+              onValueChange={(value) => setSelectedTemplateId(value ?? "custom")}
+            >
+              <SelectTrigger className="mt-1">
+                <SelectValue>
+                  {(value: string | null) => {
+                    if (!value || value === "custom") return "Start from scratch";
+                    return findAgentTemplate(value)?.name ?? "Start from scratch";
+                  }}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="custom">Start from scratch</SelectItem>
+                {AGENT_TEMPLATES.map((template) => (
+                  <SelectItem key={template.id} value={template.id}>
+                    {template.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {selectedTemplate && (
+              <div className="mt-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                <div className="font-medium text-foreground">{selectedTemplate.description}</div>
+                <div className="mt-1">
+                  Suggested skills:{" "}
+                  {selectedTemplate.suggestedSkills.length > 0
+                    ? selectedTemplate.suggestedSkills.join(", ")
+                    : "None"}
+                </div>
+                <div className="mt-1">
+                  Matching workspace skills auto-assigned on create:{" "}
+                  {createBlockedBySkillsLoading
+                    ? "Loading workspace skills..."
+                    : matchedSkillNames.length > 0
+                    ? matchedSkillNames.join(", ")
+                    : "None"}
+                </div>
+                <div className="mt-1">
+                  Local runtime skills remain available automatically.
+                </div>
+              </div>
+            )}
+          </div>
+
           <div>
             <Label className="text-xs text-muted-foreground">Name</Label>
             <Input
@@ -283,7 +385,7 @@ export function CreateAgentDialog({
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={creating || !name.trim() || !selectedRuntime}
+            disabled={creating || !name.trim() || !selectedRuntime || createBlockedBySkillsLoading}
           >
             {creating ? "Creating..." : "Create"}
           </Button>

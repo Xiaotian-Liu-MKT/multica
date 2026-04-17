@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { useDefaultLayout } from "react-resizable-panels";
-import { Bot, Plus, Archive } from "lucide-react";
+import { Bot, Plus, Archive, Sparkles } from "lucide-react";
 import type { CreateAgentRequest, UpdateAgentRequest } from "@multica/core/types";
 import {
   ResizablePanelGroup,
@@ -17,9 +17,15 @@ import { useAuthStore } from "@multica/core/auth";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { agentListOptions, memberListOptions, workspaceKeys } from "@multica/core/workspace/queries";
+import {
+  agentListOptions,
+  memberListOptions,
+  skillListOptions,
+  workspaceKeys,
+} from "@multica/core/workspace/queries";
 import { PageHeader } from "../../layout/page-header";
 import { CreateAgentDialog } from "./create-agent-dialog";
+import { CreateStarterPackDialog } from "./create-starter-pack-dialog";
 import { AgentListItem } from "./agent-list-item";
 import { AgentDetail } from "./agent-detail";
 
@@ -32,8 +38,10 @@ export function AgentsPage() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [showStarterPack, setShowStarterPack] = useState(false);
   const { data: runtimes = [], isLoading: runtimesLoading } = useQuery(runtimeListOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
+  const { data: workspaceSkills = [], isLoading: workspaceSkillsLoading } = useQuery(skillListOptions(wsId));
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "multica_agents_layout",
   });
@@ -52,8 +60,21 @@ export function AgentsPage() {
     }
   }, [filteredAgents, selectedId]);
 
-  const handleCreate = async (data: CreateAgentRequest) => {
-    const agent = await api.createAgent(data);
+  const handleCreate = async ({
+    request,
+    skillIds,
+  }: {
+    request: CreateAgentRequest;
+    skillIds: string[];
+  }) => {
+    const agent = await api.createAgent(request);
+    if (skillIds.length > 0) {
+      try {
+        await api.setAgentSkills(agent.id, { skill_ids: skillIds });
+      } catch {
+        toast.error("Agent created, but matching workspace skills could not be assigned");
+      }
+    }
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
     setSelectedId(agent.id);
   };
@@ -86,6 +107,13 @@ export function AgentsPage() {
       toast.success("Agent restored");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to restore agent");
+    }
+  };
+
+  const handleStarterPackCreated = async (createdAgentId: string | null) => {
+    qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
+    if (createdAgentId) {
+      setSelectedId(createdAgentId);
     }
   };
 
@@ -144,6 +172,14 @@ export function AgentsPage() {
           <PageHeader className="justify-between">
             <h1 className="text-sm font-semibold">Agents</h1>
             <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setShowStarterPack(true)}
+                title="Create starter pack"
+              >
+                <Sparkles className="text-muted-foreground" />
+              </Button>
               {archivedCount > 0 && (
                 <Button
                   variant={showArchived ? "secondary" : "ghost"}
@@ -170,14 +206,23 @@ export function AgentsPage() {
                 {showArchived ? "No archived agents" : archivedCount > 0 ? "No active agents" : "No agents yet"}
               </p>
               {!showArchived && (
-                <Button
-                  onClick={() => setShowCreate(true)}
-                  size="xs"
-                  className="mt-3"
-                >
-                  <Plus className="h-3 w-3" />
-                  Create Agent
-                </Button>
+                <div className="mt-3 flex gap-2">
+                  <Button
+                    onClick={() => setShowStarterPack(true)}
+                    size="xs"
+                    variant="outline"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Starter Pack
+                  </Button>
+                  <Button
+                    onClick={() => setShowCreate(true)}
+                    size="xs"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Create Agent
+                  </Button>
+                </div>
               )}
             </div>
           ) : (
@@ -230,10 +275,24 @@ export function AgentsPage() {
         <CreateAgentDialog
           runtimes={runtimes}
           runtimesLoading={runtimesLoading}
+          workspaceSkillsLoading={workspaceSkillsLoading}
           members={members}
+          workspaceSkills={workspaceSkills}
           currentUserId={currentUser?.id ?? null}
           onClose={() => setShowCreate(false)}
           onCreate={handleCreate}
+        />
+      )}
+
+      {showStarterPack && (
+        <CreateStarterPackDialog
+          open
+          agents={agents}
+          runtimes={runtimes}
+          workspaceSkills={workspaceSkills}
+          workspaceSkillsLoading={workspaceSkillsLoading}
+          onClose={() => setShowStarterPack(false)}
+          onCreated={handleStarterPackCreated}
         />
       )}
     </ResizablePanelGroup>

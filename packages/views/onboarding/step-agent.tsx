@@ -7,8 +7,6 @@ import {
   Globe,
   Lock,
   AlertCircle,
-  Crown,
-  Code,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@multica/ui/components/ui/button";
@@ -22,39 +20,19 @@ import {
 } from "@multica/ui/components/ui/popover";
 import { api } from "@multica/core/api";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
+import { skillListOptions } from "@multica/core/workspace/queries";
 import { ProviderLogo } from "../runtimes/components/provider-logo";
 import type {
   Agent,
   AgentVisibility,
   CreateAgentRequest,
 } from "@multica/core/types";
-
-interface AgentTemplate {
-  id: string;
-  name: string;
-  description: string;
-  instructions: string;
-  icon: typeof Crown;
-}
-
-const AGENT_TEMPLATES: AgentTemplate[] = [
-  {
-    id: "master",
-    name: "Master Agent",
-    description: "Manages workspace, assigns tasks, and coordinates work",
-    instructions:
-      "You are a Master Agent for this workspace. Your role is to manage and coordinate tasks, triage incoming issues, and ensure work is distributed effectively across the team.",
-    icon: Crown,
-  },
-  {
-    id: "coding",
-    name: "Coding Agent",
-    description: "Checks out code, implements features, and submits PRs",
-    instructions:
-      "You are a Coding Agent. Your role is to check out code repositories, implement features and bug fixes based on issue descriptions, write tests, and submit pull requests.",
-    icon: Code,
-  },
-];
+import {
+  AGENT_TEMPLATES,
+  type AgentTemplate,
+  findAgentTemplate,
+  resolveTemplateSkillIds,
+} from "../agents/templates";
 
 export function StepAgent({
   wsId,
@@ -66,6 +44,7 @@ export function StepAgent({
   onAgentCreated: (agent: Agent) => void;
 }) {
   const { data: runtimes = [] } = useQuery(runtimeListOptions(wsId));
+  const { data: workspaceSkills = [], isLoading: workspaceSkillsLoading } = useQuery(skillListOptions(wsId));
   const hasRuntime = runtimes.length > 0;
 
   // Template selection
@@ -77,7 +56,7 @@ export function StepAgent({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
-  const [visibility, setVisibility] = useState<AgentVisibility>("workspace");
+  const [visibility, setVisibility] = useState<AgentVisibility>("private");
   const [creating, setCreating] = useState(false);
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -91,6 +70,14 @@ export function StepAgent({
 
   const selectedRuntime =
     runtimes.find((r) => r.id === selectedRuntimeId) ?? null;
+  const selectedTemplate = selectedTemplateId
+    ? findAgentTemplate(selectedTemplateId)
+    : undefined;
+  const requiresWorkspaceSkillResolution = Boolean(
+    selectedTemplate && selectedTemplate.suggestedSkills.length > 0,
+  );
+  const createBlockedBySkillsLoading =
+    workspaceSkillsLoading && requiresWorkspaceSkillResolution;
 
   const handleSelectTemplate = (template: AgentTemplate) => {
     setSelectedTemplateId(template.id);
@@ -100,8 +87,8 @@ export function StepAgent({
   };
 
   const handleCreate = async () => {
-    if (!name.trim() || !selectedRuntime) return;
-    const template = AGENT_TEMPLATES.find((t) => t.id === selectedTemplateId);
+    if (!name.trim() || !selectedRuntime || createBlockedBySkillsLoading) return;
+    const template = selectedTemplate;
     setCreating(true);
     try {
       const req: CreateAgentRequest = {
@@ -112,6 +99,16 @@ export function StepAgent({
         visibility,
       };
       const agent = await api.createAgent(req);
+      const skillIds = template
+        ? resolveTemplateSkillIds(template, workspaceSkills)
+        : [];
+      if (skillIds.length > 0) {
+        try {
+          await api.setAgentSkills(agent.id, { skill_ids: skillIds });
+        } catch {
+          toast.error("Agent created, but matching workspace skills could not be assigned");
+        }
+      }
       onAgentCreated(agent);
       onNext();
     } catch (err) {
@@ -129,7 +126,7 @@ export function StepAgent({
           Create Your First Agent
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Choose a template to get started, then customize your agent.
+          Choose a specialist template to get started, then customize your agent. You can create the full 9-agent starter pack later from the Agents page.
         </p>
       </div>
 
@@ -146,7 +143,7 @@ export function StepAgent({
 
       {/* Template cards */}
       {!showForm && (
-        <div className="grid w-full grid-cols-2 gap-4">
+        <div className="grid w-full gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {AGENT_TEMPLATES.map((template) => {
             const Icon = template.icon;
             return (
@@ -337,10 +334,15 @@ export function StepAgent({
               className="w-full"
               size="lg"
               onClick={handleCreate}
-              disabled={creating || !name.trim() || !selectedRuntime}
+              disabled={creating || !name.trim() || !selectedRuntime || createBlockedBySkillsLoading}
             >
               {creating ? "Creating..." : "Create Agent"}
             </Button>
+            {createBlockedBySkillsLoading && (
+              <p className="text-sm text-muted-foreground">
+                Loading workspace skills before creating this template agent.
+              </p>
+            )}
             <button
               type="button"
               onClick={() => {
